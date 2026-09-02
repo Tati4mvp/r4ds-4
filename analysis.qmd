@@ -1,0 +1,124 @@
+---
+title: "Crypto Markets"
+author: "Tati4mvp"
+execute:
+  echo: false
+---
+
+```{r}
+#| message: false
+library(tidyverse)
+library(arrow)
+library(lubridate)
+```
+
+```{r}
+#| message: false
+arrow::read_parquet("data/daily_prices.parquet", as_data_frame = FALSE) |>
+  schema()
+```
+
+```{r}
+#| message: false
+#| cache: true
+crypto <- arrow::read_parquet("data/daily_prices.parquet") |>
+  left_join(
+    arrow::read_parquet("data/coin_metadata.parquet") |>
+      mutate(
+        launch_date_parsed = case_when(
+          str_detect(launch_date, "-") ~ as.Date(ymd(launch_date)),
+          TRUE ~ as.Date(mdy(launch_date))
+        )
+      ),
+    by = "coin_id"
+  ) |>
+  left_join(
+    arrow::read_parquet("data/categories.parquet") |>
+      rename(category_description = description),
+    by = "category_id"
+  ) |>
+  mutate(date = as.Date(date_raw))
+```
+
+```{r}
+#| message: false
+shock_windows <- tibble(
+  start = as.Date(c("2022-05-07", "2022-11-08")),
+  end = as.Date(c("2022-05-12", "2022-11-11")),
+  event = c("Luna/UST crash", "FTX collapse")
+)
+
+crypto |>
+  group_by(date, category_name) |>
+  summarise(total_market_cap_usd = sum(market_cap_usd, na.rm = TRUE), .groups = "drop") |>
+  group_by(date) |>
+  mutate(category_share = total_market_cap_usd / sum(total_market_cap_usd, na.rm = TRUE)) |>
+  ungroup() |>
+  group_by(category_name) |>
+  mutate(category_size = median(total_market_cap_usd, na.rm = TRUE)) |>
+  ungroup() |>
+  mutate(category_name = fct_reorder(category_name, category_size, .desc = TRUE)) |>
+  ggplot(aes(x = date, y = category_share, fill = category_name)) +
+  geom_rect(
+    data = shock_windows,
+    aes(xmin = start, xmax = end, ymin = -Inf, ymax = Inf, fill = NULL),
+    inherit.aes = FALSE,
+    alpha = 0.10,
+    color = NA
+  ) +
+  geom_area(position = "stack", alpha = 0.8, linewidth = 0.1) +
+  scale_y_continuous(labels = scales::percent_format(scale = 100)) +
+  scale_fill_viridis_d(option = "viridis", begin = 0.15, end = 0.9, direction = -1) +
+  labs(
+    x = "Date",
+    y = "Share of total market cap (%)",
+    fill = "Category",
+    title = "Crypto market-cap share by category",
+    subtitle = "Each band shows a category's share of total crypto market capitalisation on a given date. Shaded windows mark the Luna/UST crash and the FTX collapse.",
+    caption = "Source: daily crypto market-cap data, by category. Shaded bands highlight major crypto shocks in 2022."
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    plot.subtitle = element_text(color = "grey30"),
+    plot.caption = element_text(hjust = 0, color = "grey40"),
+    legend.title = element_text(face = "bold"),
+    panel.grid.minor = element_blank()
+  )
+```
+
+```{r}
+#| message: false
+crypto |>
+  group_by(date) |>
+  summarise(total_market_cap_usd = sum(market_cap_usd, na.rm = TRUE), .groups = "drop") |>
+  mutate(total_market_cap_trillions = total_market_cap_usd / 1e12) |>
+  ggplot(aes(x = date, y = total_market_cap_trillions)) +
+  geom_line(linewidth = 0.7) +
+  labs(
+    x = "Date",
+    y = "Total market cap (USD trillions)",
+    title = "Total crypto market cap over time"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+#| message: false
+crypto |>
+  mutate(market_cap_billions = market_cap_usd / 1e9) |>
+  group_by(coin_id) |>
+  mutate(median_cap = median(market_cap_billions, na.rm = TRUE)) |>
+  ungroup() |>
+  mutate(coin_id = fct_reorder(coin_id, median_cap)) |>
+  ggplot(aes(x = coin_id, y = market_cap_billions)) +
+  geom_boxplot(width = 0.6, outlier.alpha = 0.35) +
+  scale_y_log10(labels = scales::label_comma()) +
+  labs(
+    x = "Coin",
+    y = "Market cap (USD billions)",
+    title = "Market cap distribution by coin"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
